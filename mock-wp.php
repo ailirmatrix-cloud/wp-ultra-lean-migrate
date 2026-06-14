@@ -1,0 +1,1 @@
+<?php define('ABSPATH', 1); define('WP_CONTENT_DIR', 'content'); function esc_html_e($a, $b){} function __( $a, $b){ return $a; } function esc_html($a){ return $a; } function esc_attr($a){ return $a; } require_once 'admin/components/class-ui.php'; include 'admin/views/import.php';

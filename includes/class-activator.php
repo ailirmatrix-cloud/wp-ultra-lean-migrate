@@ -18,9 +18,6 @@ class Activator {
 	 * Run on activation.
 	 */
 	public static function activate() {
-		require_once TE_PLUGIN_DIR . 'includes/database/class-installer.php';
-		require_once TE_PLUGIN_DIR . 'includes/security/class-directory-guard.php';
-		Database\Installer::install();
 		self::create_directories();
 		flush_rewrite_rules();
 	}
@@ -32,14 +29,27 @@ class Activator {
 		$paths = array(
 			WP_CONTENT_DIR . '/migration-exports',
 			WP_CONTENT_DIR . '/migration-imports',
-			WP_CONTENT_DIR . '/migration-restore-points',
 		);
 
 		foreach ( $paths as $path ) {
 			if ( ! is_dir( $path ) ) {
 				wp_mkdir_p( $path );
 			}
-			Security\DirectoryGuard::protect( $path );
+			self::protect_directory( $path );
+		}
+	}
+
+	/**
+	 * Protect directories with htaccess and index.php.
+	 */
+	private static function protect_directory( $path ) {
+		$htaccess = $path . '/.htaccess';
+		if ( ! file_exists( $htaccess ) ) {
+			@file_put_contents( $htaccess, "Deny from all\n" );
+		}
+		$index = $path . '/index.php';
+		if ( ! file_exists( $index ) ) {
+			@file_put_contents( $index, "<?php // Silence is golden\n" );
 		}
 	}
 }

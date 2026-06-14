@@ -13,14 +13,6 @@ $stagingRoot = Join-Path $env:TEMP "te-release-$([guid]::NewGuid().ToString('N')
 $stagingDir = Join-Path $stagingRoot $pluginSlug
 $zipPath = Join-Path $PluginRoot "$pluginSlug.zip"
 
-Push-Location $PluginRoot
-try {
-	npm run build
-	if ($LASTEXITCODE -ne 0) { throw 'npm run build failed' }
-}
-finally {
-	Pop-Location
-}
 
 New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
 

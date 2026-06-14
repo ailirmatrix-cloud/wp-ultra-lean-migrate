@@ -13,10 +13,8 @@ defined( 'ABSPATH' ) || exit;
 
 use TheExporter\Settings;
 
-$migration_id = Settings::get( 'active_migration_id' );
-$nav_items    = array(
+$nav_items = array(
 	'migrate'  => array( 'label' => __( 'Migrate', 'the-exporter' ), 'url' => admin_url( 'admin.php?page=the-exporter-migrate' ) ),
-	'activity' => array( 'label' => __( 'Activity', 'the-exporter' ), 'url' => admin_url( 'admin.php?page=the-exporter-activity' ) ),
 	'advanced' => array( 'label' => __( 'Advanced', 'the-exporter' ), 'url' => admin_url( 'admin.php?page=the-exporter-advanced' ) ),
 );
 $layout_class = ! empty( $te_wizard_layout ) ? ' te-layout--wizard' : '';
@@ -28,9 +26,6 @@ $layout_class = ! empty( $te_wizard_layout ) ? ' te-layout--wizard' : '';
 			<span class="te-topbar__title"><?php esc_html_e( 'The Exporter', 'the-exporter' ); ?></span>
 		</div>
 		<div class="te-topbar__meta">
-			<?php if ( $migration_id ) : ?>
-				<span class="te-chip"><?php esc_html_e( 'Migration', 'the-exporter' ); ?>: <code><?php echo esc_html( $migration_id ); ?></code></span>
-			<?php endif; ?>
 			<span class="te-chip" id="te-env-wp">WP <?php echo esc_html( get_bloginfo( 'version' ) ); ?></span>
 			<span class="te-chip" id="te-env-php">PHP <?php echo esc_html( PHP_VERSION ); ?></span>
 		</div>
@@ -57,42 +52,27 @@ $layout_class = ! empty( $te_wizard_layout ) ? ' te-layout--wizard' : '';
 			<div class="te-content">
 				<?php echo $content; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
 			</div>
-
-			<aside class="te-activity te-glass-card" id="te-activity-panel" aria-label="<?php esc_attr_e( 'Activity log', 'the-exporter' ); ?>">
-				<div class="te-activity__header">
-					<div class="te-activity__title-row">
-						<h2 class="te-activity__title"><?php esc_html_e( 'Activity Log', 'the-exporter' ); ?></h2>
-						<span class="te-text-muted te-activity__hint"><?php esc_html_e( 'Every background action is recorded here.', 'the-exporter' ); ?></span>
-					</div>
-					<div class="te-activity__toolbar" role="toolbar" aria-label="<?php esc_attr_e( 'Activity log actions', 'the-exporter' ); ?>">
-						<label class="te-activity__filter-label">
-							<span class="screen-reader-text"><?php esc_html_e( 'Filter log', 'the-exporter' ); ?></span>
-							<select id="te-activity-filter" class="te-activity__filter">
-								<option value="all"><?php esc_html_e( 'All', 'the-exporter' ); ?></option>
-								<option value="errors"><?php esc_html_e( 'Errors', 'the-exporter' ); ?></option>
-								<option value="warnings"><?php esc_html_e( 'Warnings', 'the-exporter' ); ?></option>
-								<option value="export"><?php esc_html_e( 'Export only', 'the-exporter' ); ?></option>
-							</select>
-						</label>
-						<button type="button" class="te-btn te-btn--ghost te-btn--sm" id="te-activity-copy-all"><?php esc_html_e( 'Copy all', 'the-exporter' ); ?></button>
-						<button type="button" class="te-btn te-btn--ghost te-btn--sm" id="te-activity-copy-errors"><?php esc_html_e( 'Copy errors', 'the-exporter' ); ?></button>
-						<button type="button" class="te-btn te-btn--ghost te-btn--sm" id="te-activity-copy-last"><?php esc_html_e( 'Copy last', 'the-exporter' ); ?></button>
-						<button type="button" class="te-btn te-btn--ghost te-btn--sm" id="te-activity-clear"><?php esc_html_e( 'Clear', 'the-exporter' ); ?></button>
-					</div>
-				</div>
-				<div class="te-activity-log" id="te-activity-log">
-					<p class="te-activity-log__empty"><?php esc_html_e( 'No activity yet. Export actions appear here in real time.', 'the-exporter' ); ?></p>
-				</div>
-			</aside>
 		</main>
 	</div>
 
-	<footer class="te-footer te-glass-panel">
-		<span id="te-footer-disk"><?php esc_html_e( 'Checking disk space…', 'the-exporter' ); ?></span>
-		<span id="te-footer-cli"><?php esc_html_e( 'Checking CLI tools…', 'the-exporter' ); ?></span>
+	<footer class="te-footer te-glass-panel" style="display: flex; justify-content: space-between; font-size: 11px;">
+		<span>
+			<?php
+			$free_space = function_exists( 'disk_free_space' ) ? @disk_free_space( WP_CONTENT_DIR ) : false;
+			if ( false !== $free_space ) {
+				printf( esc_html__( 'Free disk: %s', 'the-exporter' ), size_format( $free_space ) );
+			} else {
+				esc_html_e( 'Free disk: Unknown', 'the-exporter' );
+			}
+			?>
+		</span>
+		<span>
+			<?php
+			$tar = \TheExporter\Files\Tar::has_tar_cli() ? 'tar: CLI' : 'tar: PHP';
+			$dump = \TheExporter\Database\Dumper::has_mysqldump() ? 'mysqldump: CLI' : 'mysqldump: PHP';
+			$import = \TheExporter\Database\Importer::has_mysql_cli() ? 'mysql: CLI' : 'mysql: PHP';
+			printf( esc_html__( 'Mode: %s | %s | %s', 'the-exporter' ), $tar, $dump, $import );
+			?>
+		</span>
 	</footer>
-
-	<div class="te-live-region" aria-live="polite" id="te-live-region"></div>
 </div>
-<?php
-\TheExporter\Admin\Components\UI::confirm_modal();

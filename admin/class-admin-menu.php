@@ -1,6 +1,6 @@
 <?php
 /**
- * Admin menu registration.
+ * Admin menu and AJAX endpoints registration.
  *
  * @package TheExporter
  */
@@ -9,39 +9,28 @@ namespace TheExporter\Admin;
 
 defined( 'ABSPATH' ) || exit;
 
+use TheExporter\Settings;
+
 /**
  * Class AdminMenu
  */
 class AdminMenu {
 
 	/**
-	 * Init admin.
+	 * Init admin actions.
 	 */
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'register_menu' ) );
-		add_action( 'admin_init', array( __CLASS__, 'redirect_legacy_pages' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue_assets' ) );
-	}
 
-	/**
-	 * Redirect old admin URLs to the unified wizard / activity / advanced pages.
-	 */
-	public static function redirect_legacy_pages() {
-		if ( ! is_admin() || ! isset( $_GET['page'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-			return;
-		}
-		$page = sanitize_key( wp_unslash( $_GET['page'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$map  = array(
-			'the-exporter'        => 'the-exporter-migrate',
-			'the-exporter-export' => 'the-exporter-migrate',
-			'the-exporter-import' => 'the-exporter-migrate',
-			'the-exporter-jobs'   => 'the-exporter-activity',
-			'the-exporter-settings' => 'the-exporter-advanced',
-		);
-		if ( isset( $map[ $page ] ) ) {
-			wp_safe_redirect( admin_url( 'admin.php?page=' . $map[ $page ] ) );
-			exit;
-		}
+		// Register AJAX actions
+		add_action( 'wp_ajax_te_start_export', array( __CLASS__, 'ajax_start_export' ) );
+		add_action( 'wp_ajax_te_export_chunk', array( __CLASS__, 'ajax_export_chunk' ) );
+		add_action( 'wp_ajax_te_check_import_files', array( __CLASS__, 'ajax_check_import_files' ) );
+		
+		add_action( 'wp_ajax_te_import_files', array( __CLASS__, 'ajax_import_files' ) );
+		add_action( 'wp_ajax_te_import_database', array( __CLASS__, 'ajax_import_database' ) );
+		add_action( 'wp_ajax_te_import_finalize', array( __CLASS__, 'ajax_import_finalize' ) );
 	}
 
 	/**
@@ -58,29 +47,11 @@ class AdminMenu {
 			80
 		);
 
-		$pages = array(
-			'the-exporter-migrate'  => array( 'render_migrate', __( 'Migrate', 'the-exporter' ) ),
-			'the-exporter-activity' => array( 'render_activity', __( 'Activity', 'the-exporter' ) ),
-			'the-exporter-advanced' => array( 'render_advanced', __( 'Advanced', 'the-exporter' ) ),
-		);
-
-		foreach ( $pages as $slug => $config ) {
-			if ( 'the-exporter-migrate' === $slug ) {
-				continue;
-			}
-			add_submenu_page(
-				'the-exporter-migrate',
-				$config[1],
-				$config[1],
-				'manage_options',
-				$slug,
-				array( __CLASS__, $config[0] )
-			);
-		}
+		// Subpages removed for ultra-lean version.
 	}
 
 	/**
-	 * Enqueue admin assets on plugin pages only.
+	 * Enqueue admin assets.
 	 *
 	 * @param string $hook Hook suffix.
 	 */
@@ -107,185 +78,37 @@ class AdminMenu {
 			array( 'te-glass' ),
 			TE_VERSION
 		);
-		wp_enqueue_style(
-			'te-pipeline',
-			TE_PLUGIN_URL . 'admin/assets/css/pipeline.css',
-			array( 'te-admin' ),
-			TE_VERSION
-		);
-
-		wp_enqueue_script(
-			'te-status',
-			TE_PLUGIN_URL . 'admin/assets/js/status.js',
-			array(),
-			TE_VERSION,
-			true
-		);
-
-		wp_enqueue_script(
-			'te-progress',
-			TE_PLUGIN_URL . 'admin/assets/js/progress.js',
-			array( 'te-status' ),
-			TE_VERSION,
-			true
-		);
-
-		wp_enqueue_script(
-			'te-transfer',
-			TE_PLUGIN_URL . 'admin/assets/js/transfer.js',
-			array( 'te-status', 'te-progress' ),
-			TE_VERSION,
-			true
-		);
 
 		wp_enqueue_script(
 			'te-admin',
 			TE_PLUGIN_URL . 'admin/assets/js/admin.js',
-			array( 'te-status', 'te-transfer', 'te-progress' ),
-			TE_VERSION,
+			array( 'jquery' ),
+			TE_VERSION . '.' . time(),
 			true
 		);
 
-		if ( strpos( $hook, 'the-exporter-activity' ) !== false ) {
-			wp_enqueue_script(
-				'te-import',
-				TE_PLUGIN_URL . 'admin/assets/js/import.js',
-				array( 'te-status', 'te-transfer', 'te-admin', 'te-progress' ),
-				TE_VERSION,
-				true
-			);
-		}
-
-		if ( strpos( $hook, 'the-exporter-advanced' ) !== false ) {
-			wp_enqueue_script(
-				'te-settings',
-				TE_PLUGIN_URL . 'admin/assets/js/settings.js',
-				array( 'te-status', 'te-admin' ),
-				TE_VERSION,
-				true
-			);
-		}
-
-		if ( strpos( $hook, 'the-exporter-migrate' ) !== false ) {
-			$asset_file = TE_PLUGIN_DIR . 'build/index.asset.php';
-			if ( file_exists( $asset_file ) ) {
-				$asset = include $asset_file;
-				wp_enqueue_script(
-					'te-migrate',
-					TE_PLUGIN_URL . 'build/index.js',
-					$asset['dependencies'],
-					$asset['version'],
-					true
-				);
-				wp_enqueue_style(
-					'te-migrate',
-					TE_PLUGIN_URL . 'build/style-index.css',
-					array( 'wp-components' ),
-					$asset['version']
-				);
-				wp_localize_script( 'te-migrate', 'teMigrate', self::migrate_config() );
-			}
-		}
-
-		wp_localize_script( 'te-transfer', 'teAdmin', array(
-			'root'       => esc_url_raw( rest_url( 'the-exporter/v1/' ) ),
-			'nonce'      => wp_create_nonce( 'wp_rest' ),
-			'migrationId'=> \TheExporter\Settings::get( 'active_migration_id' ),
-			'browserTransferMaxBytes' => (int) \TheExporter\Settings::get( 'browser_transfer_max_bytes', 67108864 ),
-			'transferMode'            => \TheExporter\Settings::transfer_mode(),
-			'segmentSizeBytes'        => (int) \TheExporter\Settings::effective_segment_size(),
-			'isConnected'             => \TheExporter\Settings::is_connected_transfer(),
-			'remoteAutoPush'          => (bool) \TheExporter\Settings::get( 'remote_auto_push' ),
-			'exportComponents' => \TheExporter\Jobs\ExportOrchestrator::components(),
-			'fileComponents'   => \TheExporter\Jobs\ExportOrchestrator::file_components(),
-			'fastExport'       => \TheExporter\Settings::is_fast_export(),
-			'strings'    => array(
-				'confirmWord' => 'CONFIRM',
-				'polling'     => __( 'Updating…', 'the-exporter' ),
-				'error'       => __( 'An error occurred.', 'the-exporter' ),
-				'loadingPackages' => __( 'Loading download packages…', 'the-exporter' ),
-				'noPackages'      => __( 'No packages available yet.', 'the-exporter' ),
-				'stillWorking'    => __( 'Still working — large folders can take 20+ minutes.', 'the-exporter' ),
-			),
+		wp_localize_script( 'te-admin', 'teAdmin', array(
+			'ajax_url' => admin_url( 'admin-ajax.php' ),
+			'nonce'    => wp_create_nonce( 'te_migration_nonce' ),
+			'home_url' => home_url(),
 		) );
 	}
 
 	/**
-	 * Config passed to the React migrate wizard.
-	 *
-	 * @return array
+	 * Render migrate views router.
 	 */
-	private static function migrate_config() {
-		return array(
-			'root'               => esc_url_raw( rest_url( 'the-exporter/v1/' ) ),
-			'nonce'              => wp_create_nonce( 'wp_rest' ),
-			'siteRole'           => \TheExporter\Settings::get( 'site_role', '' ),
-			'migrationId'        => \TheExporter\Settings::get( 'active_migration_id' ),
-			'remoteSiteUrl'      => \TheExporter\Settings::remote_site_url(),
-			'remotePairingToken' => \TheExporter\Settings::get( 'remote_pairing_token', '' ),
-			'remoteAutoPush'     => (bool) \TheExporter\Settings::get( 'remote_auto_push' ),
-			'exportComponents'   => \TheExporter\Jobs\ExportOrchestrator::components(),
-			'activityUrl'        => admin_url( 'admin.php?page=the-exporter-activity' ),
-			'strings'            => array(
-				'roleTitle'    => __( 'What is this site?', 'the-exporter' ),
-				'roleIntro'    => __( 'Choose whether this WordPress site is the one you are copying from or copying to.', 'the-exporter' ),
-				'exportSite'   => __( 'Export site', 'the-exporter' ),
-				'exportHint'   => __( 'Copy this site to another server', 'the-exporter' ),
-				'importSite'   => __( 'Import site', 'the-exporter' ),
-				'importHint'   => __( 'Receive a migration from another site', 'the-exporter' ),
-				'connectTitle' => __( 'Connect to import site', 'the-exporter' ),
-				'connectIntro' => __( 'Paste the import site URL and pairing code from the import site wizard.', 'the-exporter' ),
-				'importUrl'    => __( 'Import site URL', 'the-exporter' ),
-				'pairingCode'  => __( 'Pairing code', 'the-exporter' ),
-				'testConnect'  => __( 'Test & save connection', 'the-exporter' ),
-				'exportTitle'  => __( 'Export this site', 'the-exporter' ),
-				'exportIntro'  => __( 'Build checksum-verified packages on the server. Large sites run in the background.', 'the-exporter' ),
-				'startExport'  => __( 'Start export', 'the-exporter' ),
-				'resumeExport' => __( 'Resume / run export', 'the-exporter' ),
-				'transferTitle'=> __( 'Send to import site', 'the-exporter' ),
-				'transferIntro'=> __( 'Push packages to the connected import site over HTTP.', 'the-exporter' ),
-				'sendNow'      => __( 'Send to import site', 'the-exporter' ),
-				'autoPushOn'   => __( 'Auto-send is enabled — files are pushed automatically after export completes.', 'the-exporter' ),
-				'pairTitle'    => __( 'Pair with export site', 'the-exporter' ),
-				'pairIntro'    => __( 'Generate a pairing code and paste it on the export site.', 'the-exporter' ),
-				'generateCode' => __( 'Generate pairing code', 'the-exporter' ),
-				'copyCode'     => __( 'Copy this code to the export site:', 'the-exporter' ),
-				'thisSiteUrl'  => __( 'This site URL:', 'the-exporter' ),
-				'receiveTitle' => __( 'Receive packages', 'the-exporter' ),
-				'receiveIntro' => __( 'Enter the Migration ID from the export site and wait for files to arrive.', 'the-exporter' ),
-				'migrationId'  => __( 'Migration ID', 'the-exporter' ),
-				'watchFiles'   => __( 'Watch for incoming files', 'the-exporter' ),
-				'importTitle'  => __( 'Import migration', 'the-exporter' ),
-				'validate'     => __( 'Validate packages', 'the-exporter' ),
-				'runImport'    => __( 'Run import', 'the-exporter' ),
-				'doneTitle'    => __( 'Migration step complete', 'the-exporter' ),
-				'doneExport'   => __( 'Packages sent to import site. Finish import on the other site using the Migration ID below.', 'the-exporter' ),
-				'doneImport'   => __( 'Import finished. Review your site and clear caches if needed.', 'the-exporter' ),
-				'viewActivity' => __( 'View Activity log', 'the-exporter' ),
-				'continue'     => __( 'Continue', 'the-exporter' ),
-				'changeRole'   => __( 'Change site role', 'the-exporter' ),
-				'saveContinue' => __( 'Save & continue', 'the-exporter' ),
-				'retryPush'    => __( 'Retry send', 'the-exporter' ),
-				'studioHint'   => __( 'Studio tip: keep both site tabs open during export and send. The server resolves Docker push URLs automatically.', 'the-exporter' ),
-				'copyId'       => __( 'Copy Migration ID', 'the-exporter' ),
-				'copied'       => __( 'Copied!', 'the-exporter' ),
-				'componentProgress' => __( 'Component progress', 'the-exporter' ),
-				'recentActivity'    => __( 'Recent activity', 'the-exporter' ),
-				'filesPerSec'       => __( 'files', 'the-exporter' ),
-				'remaining'         => __( 'left', 'the-exporter' ),
-				'justNow'           => __( 'just now', 'the-exporter' ),
-				'waitingSend'       => __( 'Waiting for export site to send files… Complete Send on the export site and keep both tabs open.', 'the-exporter' ),
-			),
-		);
+	public static function render_migrate() {
+		self::render_page( __( 'Migrate', 'the-exporter' ), 'migrate', 'views/migrate.php', true );
 	}
 
+
 	/**
-	 * Render page with layout.
+	 * Render page template with layout shell.
 	 *
-	 * @param string $title       Title.
-	 * @param string $active      Active slug.
-	 * @param string $view_file   View file path relative to admin/.
-	 * @param bool   $wizard_mode Minimal layout without activity sidebar.
+	 * @param string $title
+	 * @param string $active
+	 * @param string $view_file
+	 * @param bool   $wizard_mode
 	 */
 	private static function render_page( $title, $active, $view_file, $wizard_mode = false ) {
 		ob_start();
@@ -297,18 +120,255 @@ class AdminMenu {
 		include TE_PLUGIN_DIR . 'admin/views/layout.php';
 	}
 
-	/** Migrate wizard */
-	public static function render_migrate() {
-		self::render_page( __( 'Migrate', 'the-exporter' ), 'migrate', 'views/migrate.php', true );
+	/**
+	 * AJAX helper to capture any fatal errors or exceptions and return them as JSON.
+	 *
+	 * @param callable $callback Function to execute.
+	 */
+	private static function run_ajax_with_error_capture( $callback ) {
+		@ini_set( 'display_errors', 0 );
+		error_reporting( E_ALL );
+
+		ob_start();
+
+		set_error_handler( function( $errno, $errstr, $errfile, $errline ) {
+			if ( 0 === error_reporting() ) {
+				return false;
+			}
+			throw new \ErrorException( $errstr, 0, $errno, $errfile, $errline );
+		} );
+
+		register_shutdown_function( function() {
+			$error = error_get_last();
+			if ( $error && in_array( $error['type'], array( E_ERROR, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR ), true ) ) {
+				if ( ob_get_length() ) {
+					ob_clean();
+				}
+				wp_send_json_error( array(
+					'error' => sprintf( 'Fatal Error: %s in %s on line %d', $error['message'], $error['file'], $error['line'] )
+				) );
+			}
+		} );
+
+		try {
+			call_user_func( $callback );
+			$output = ob_get_clean();
+			if ( ! empty( $output ) ) {
+				wp_send_json_error( array( 'error' => 'Unexpected output: ' . $output ) );
+			}
+		} catch ( \Throwable $e ) {
+			if ( ob_get_length() ) {
+				ob_clean();
+			}
+			wp_send_json_error( array(
+				'error' => sprintf( 'Exception: %s in %s on line %d', $e->getMessage(), $e->getFile(), $e->getLine() )
+			) );
+		}
 	}
 
-	/** Activity (jobs & logs) */
-	public static function render_activity() {
-		self::render_page( __( 'Activity', 'the-exporter' ), 'activity', 'views/jobs.php' );
+	/**
+	 * AJAX: Start backup export.
+	 */
+	public static function ajax_start_export() {
+		self::run_ajax_with_error_capture( function() {
+			@set_time_limit( 300 );
+			@ini_set( 'memory_limit', '512M' );
+			@ini_set( 'max_execution_time', '300' );
+
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$export_dir = WP_CONTENT_DIR . '/migration-exports';
+			$db_file = $export_dir . '/db.sql.gz';
+			$files_file = $export_dir . '/files.tar';
+
+			// Step 1: Database dump
+			$db_success = \TheExporter\Database\Dumper::export( $db_file );
+			if ( ! $db_success ) {
+				wp_send_json_error( array( 'error' => __( 'Database export failed', 'the-exporter' ) ) );
+			}
+
+			// Step 2: Files packing (initiates list or uses CLI)
+			$result = \TheExporter\Files\Tar::pack( $files_file );
+
+			if ( isset( $result['status'] ) && 'partial' === $result['status'] ) {
+				wp_send_json_success( array(
+					'status'     => 'partial',
+					'next_index' => 0
+				) );
+			} elseif ( isset( $result['status'] ) && 'done' === $result['status'] ) {
+				wp_send_json_success( array(
+					'status'     => 'done',
+					'db_size'    => file_exists( $db_file ) ? filesize( $db_file ) : 0,
+					'files_size' => file_exists( $files_file ) ? filesize( $files_file ) : 0,
+				) );
+			} else {
+				$msg = isset( $result['message'] ) ? $result['message'] : __( 'Files packing failed', 'the-exporter' );
+				wp_send_json_error( array( 'error' => $msg ) );
+			}
+		} );
 	}
 
-	/** Advanced settings */
-	public static function render_advanced() {
-		self::render_page( __( 'Advanced', 'the-exporter' ), 'advanced', 'views/settings.php' );
+	/**
+	 * AJAX: Chunked file packing.
+	 */
+	public static function ajax_export_chunk() {
+		self::run_ajax_with_error_capture( function() {
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$export_dir = WP_CONTENT_DIR . '/migration-exports';
+			$files_file = $export_dir . '/files.tar';
+			$manifest_path = $export_dir . '/files_list.txt';
+			$next_index = isset( $_POST['next_index'] ) ? (int) $_POST['next_index'] : 0;
+
+			$result = \TheExporter\Files\Tar::pack_chunk( $files_file, $manifest_path, $next_index );
+
+			if ( isset( $result['status'] ) && 'partial' === $result['status'] ) {
+				wp_send_json_success( array(
+					'status'     => 'partial',
+					'next_index' => $result['next_index'],
+					'percentage' => $result['percentage']
+				) );
+			} elseif ( isset( $result['status'] ) && 'done' === $result['status'] ) {
+				$db_file = $export_dir . '/db.sql.gz';
+				wp_send_json_success( array(
+					'status'     => 'done',
+					'db_size'    => file_exists( $db_file ) ? filesize( $db_file ) : 0,
+					'files_size' => file_exists( $files_file ) ? filesize( $files_file ) : 0,
+				) );
+			} else {
+				$msg = isset( $result['message'] ) ? $result['message'] : __( 'Files packing failed', 'the-exporter' );
+				wp_send_json_error( array( 'error' => $msg ) );
+			}
+		} );
+	}
+
+	/**
+	 * AJAX: Check if uploaded files exist in imports folder.
+	 */
+	public static function ajax_check_import_files() {
+		self::run_ajax_with_error_capture( function() {
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$import_dir = WP_CONTENT_DIR . '/migration-imports';
+			$db_file = $import_dir . '/db.sql.gz';
+			$files_file = $import_dir . '/files.tar';
+
+			$db_exists = file_exists( $db_file ) && filesize( $db_file ) > 0;
+			$files_exists = file_exists( $files_file ) && filesize( $files_file ) > 0;
+
+			wp_send_json_success( array(
+				'db_exists'    => $db_exists,
+				'db_size'      => $db_exists ? filesize( $db_file ) : 0,
+				'files_exists' => $files_exists,
+				'files_size'   => $files_exists ? filesize( $files_file ) : 0,
+				'import_path'  => $import_dir,
+			) );
+		} );
+	}
+
+	/**
+	 * AJAX: Import Step 1 - Extract Files.
+	 */
+	public static function ajax_import_files() {
+		self::run_ajax_with_error_capture( function() {
+			@set_time_limit( 300 );
+			@ini_set( 'memory_limit', '512M' );
+			@ini_set( 'max_execution_time', '300' );
+
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$import_dir = WP_CONTENT_DIR . '/migration-imports';
+			$files_file = $import_dir . '/files.tar';
+			$offset     = isset( $_POST['offset'] ) ? (int) $_POST['offset'] : 0;
+
+			if ( ! file_exists( $files_file ) ) {
+				wp_send_json_error( array( 'error' => __( 'Files backup missing', 'the-exporter' ) ) );
+			}
+
+			$result = \TheExporter\Files\Tar::unpack( $files_file, $offset );
+			
+			if ( isset( $result['status'] ) && 'partial' === $result['status'] ) {
+				wp_send_json_success( array( 'status' => 'partial', 'offset' => $result['offset'] ) );
+			} elseif ( isset( $result['status'] ) && 'done' === $result['status'] ) {
+				wp_send_json_success( array( 'status' => 'done' ) );
+			} else {
+				$msg = isset( $result['message'] ) ? $result['message'] : __( 'Files extraction failed or timed out', 'the-exporter' );
+				wp_send_json_error( array( 'error' => $msg ) );
+			}
+		} );
+	}
+
+	/**
+	 * AJAX: Import Step 2 - Import Database.
+	 */
+	public static function ajax_import_database() {
+		self::run_ajax_with_error_capture( function() {
+			@set_time_limit( 300 );
+			@ini_set( 'memory_limit', '512M' );
+			@ini_set( 'max_execution_time', '300' );
+
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$import_dir = WP_CONTENT_DIR . '/migration-imports';
+			$db_file = $import_dir . '/db.sql.gz';
+
+			if ( ! file_exists( $db_file ) ) {
+				wp_send_json_error( array( 'error' => __( 'Database backup missing', 'the-exporter' ) ) );
+			}
+
+			$db_success = \TheExporter\Database\Importer::import( $db_file );
+			if ( ! $db_success ) {
+				wp_send_json_error( array( 'error' => __( 'Database import failed', 'the-exporter' ) ) );
+			}
+
+			wp_send_json_success();
+		} );
+	}
+
+	/**
+	 * AJAX: Import Step 3 - Search & Replace and Cleanup.
+	 */
+	public static function ajax_import_finalize() {
+		self::run_ajax_with_error_capture( function() {
+			@set_time_limit( 300 );
+			@ini_set( 'memory_limit', '512M' );
+			@ini_set( 'max_execution_time', '300' );
+
+			check_ajax_referer( 'te_migration_nonce', 'nonce' );
+			if ( ! current_user_can( 'manage_options' ) ) {
+				wp_send_json_error( array( 'error' => __( 'Permission denied', 'the-exporter' ) ) );
+			}
+
+			$old_url = isset( $_POST['old_url'] ) ? esc_url_raw( wp_unslash( $_POST['old_url'] ) ) : '';
+			$new_url = home_url();
+
+			$old_url = untrailingslashit( $old_url );
+			$new_url = untrailingslashit( $new_url );
+
+			if ( ! empty( $old_url ) && $old_url !== $new_url ) {
+				\TheExporter\Database\Importer::search_replace( $old_url, $new_url );
+			}
+
+			$import_dir = WP_CONTENT_DIR . '/migration-imports';
+			@unlink( $import_dir . '/db.sql.gz' );
+			@unlink( $import_dir . '/files.tar' );
+
+			wp_send_json_success( array( 'message' => __( 'Import completed successfully', 'the-exporter' ) ) );
+		} );
 	}
 }

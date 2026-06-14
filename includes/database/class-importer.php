@@ -1,6 +1,6 @@
 <?php
 /**
- * Database import from chunked SQL dumps.
+ * Database importer and search-and-replace engine.
  *
  * @package TheExporter
  */
@@ -15,218 +15,262 @@ defined( 'ABSPATH' ) || exit;
 class Importer {
 
 	/**
-	 * Import schema file.
-	 *
-	 * @param string $file_path SQL gz file.
-	 * @param bool   $dry_run   Dry run.
-	 * @return array Result.
-	 */
-	public static function import_schema( $file_path, $dry_run = false ) {
-		if ( $dry_run ) {
-			return array( 'success' => true, 'dry_run' => true, 'file' => $file_path );
-		}
-
-		return self::import_sql_file( $file_path );
-	}
-
-	/**
-	 * Import table data chunk.
-	 *
-	 * @param string $file_path SQL gz file.
-	 * @param string $table     Expected table name.
-	 * @param int    $expected_rows Expected row count from inventory.
-	 * @param bool   $dry_run   Dry run.
-	 * @param bool   $force     Force on row mismatch.
-	 * @return array
-	 */
-	public static function import_table_chunk( $file_path, $table, $expected_rows = 0, $dry_run = false, $force = false ) {
-		if ( $dry_run ) {
-			return array( 'success' => true, 'dry_run' => true, 'file' => $file_path, 'table' => $table );
-		}
-
-		$result = self::import_sql_file( $file_path );
-		if ( ! $result['success'] ) {
-			return $result;
-		}
-
-		if ( $expected_rows > 0 && $table ) {
-			$actual = Dumper::get_row_count( $table );
-			if ( $actual < $expected_rows && ! $force ) {
-				return array(
-					'success' => false,
-					'error'   => sprintf(
-						'Row count mismatch for %s: expected >= %d, got %d',
-						$table,
-						$expected_rows,
-						$actual
-					),
-				);
-			}
-		}
-
-		return array( 'success' => true, 'table' => $table );
-	}
-
-	/**
-	 * Import SQL file via mysql CLI or PHP fallback.
-	 *
-	 * @param string $file_path Gzipped SQL file.
-	 * @return array
-	 */
-	private static function import_sql_file( $file_path ) {
-		if ( ! file_exists( $file_path ) ) {
-			return array( 'success' => false, 'error' => 'File not found' );
-		}
-
-		if ( self::has_mysql_cli() && self::has_gunzip() ) {
-			$db_name = defined( 'DB_NAME' ) ? DB_NAME : '';
-			$db_user = defined( 'DB_USER' ) ? DB_USER : '';
-			$db_pass = defined( 'DB_PASSWORD' ) ? DB_PASSWORD : '';
-			$db_host = defined( 'DB_HOST' ) ? DB_HOST : 'localhost';
-
-			$cmd = sprintf(
-				'gunzip -c %s | mysql -h %s -u %s %s %s 2>&1',
-				escapeshellarg( $file_path ),
-				escapeshellarg( $db_host ),
-				escapeshellarg( $db_user ),
-				$db_pass ? '-p' . escapeshellarg( $db_pass ) : '',
-				escapeshellarg( $db_name )
-			);
-
-			exec( $cmd, $output, $code );
-			if ( 0 === $code ) {
-				return array( 'success' => true );
-			}
-			return array( 'success' => false, 'error' => implode( "\n", $output ) );
-		}
-
-		return self::import_sql_php( $file_path );
-	}
-
-	/**
-	 * PHP fallback SQL import.
-	 *
-	 * @param string $file_path File path.
-	 * @return array
-	 */
-	private static function import_sql_php( $file_path ) {
-		global $wpdb;
-
-		$fp = gzopen( $file_path, 'rb' );
-		if ( ! $fp ) {
-			return array( 'success' => false, 'error' => 'Cannot open file' );
-		}
-
-		$buffer = '';
-		while ( ! gzeof( $fp ) ) {
-			$buffer .= gzread( $fp, 65536 );
-			while ( ( $pos = strpos( $buffer, ";\n" ) ) !== false ) {
-				$statement = trim( substr( $buffer, 0, $pos ) );
-				$buffer    = substr( $buffer, $pos + 2 );
-				if ( '' === $statement || strpos( $statement, '--' ) === 0 ) {
-					continue;
-				}
-				$result = self::execute_sql_statement( $statement );
-				if ( false === $result ) {
-					gzclose( $fp );
-					global $wpdb;
-					return array(
-						'success' => false,
-						'error'   => $wpdb->last_error ? $wpdb->last_error : 'SQL import failed',
-					);
-				}
-			}
-		}
-		gzclose( $fp );
-
-		$tail = trim( $buffer );
-		if ( '' !== $tail && strpos( $tail, '--' ) !== 0 ) {
-			$result = self::execute_sql_statement( $tail );
-			if ( false === $result ) {
-				global $wpdb;
-				return array(
-					'success' => false,
-					'error'   => $wpdb->last_error ? $wpdb->last_error : 'SQL import failed',
-				);
-			}
-		}
-
-		return array( 'success' => true );
-	}
-
-	/**
-	 * Execute one SQL statement with batched INSERT optimization.
-	 *
-	 * @param string $statement SQL statement.
-	 * @return int|false Rows affected or false on error.
-	 */
-	private static function execute_sql_statement( $statement ) {
-		global $wpdb;
-
-		if ( preg_match( '/^INSERT\s+INTO\s+/i', $statement ) ) {
-			return self::execute_insert_batch( $statement );
-		}
-
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-		return $wpdb->query( $statement );
-	}
-
-	/**
-	 * Run INSERT; multi-row batches are passed through unchanged.
-	 *
-	 * @param string $statement INSERT statement.
-	 * @return int|false
-	 */
-	private static function execute_insert_batch( $statement ) {
-		global $wpdb;
-		// phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-		return $wpdb->query( $statement );
-	}
-
-	/**
-	 * Import mydumper directory via myloader when available (VPS path).
-	 *
-	 * @param string $dump_dir Directory with mydumper output.
-	 * @return array
-	 */
-	public static function import_mydumper( $dump_dir ) {
-		if ( ! \TheExporter\Runtime::command_exists( 'myloader' ) ) {
-			return array( 'success' => false, 'error' => 'myloader not available on this host' );
-		}
-		$db_name = defined( 'DB_NAME' ) ? DB_NAME : '';
-		$db_user = defined( 'DB_USER' ) ? DB_USER : '';
-		$db_pass = defined( 'DB_PASSWORD' ) ? DB_PASSWORD : '';
-		$db_host = defined( 'DB_HOST' ) ? DB_HOST : 'localhost';
-		$cmd     = sprintf(
-			'myloader -h %s -u %s %s -B %s -d %s -o 2>&1',
-			escapeshellarg( $db_host ),
-			escapeshellarg( $db_user ),
-			$db_pass ? '-p' . escapeshellarg( $db_pass ) : '',
-			escapeshellarg( $db_name ),
-			escapeshellarg( $dump_dir )
-		);
-		exec( $cmd, $output, $code );
-		if ( 0 === $code ) {
-			return array( 'success' => true );
-		}
-		return array( 'success' => false, 'error' => implode( "\n", $output ) );
-	}
-
-	/**
-	 * Check mysql CLI availability.
+	 * Check if mysql CLI is available.
 	 *
 	 * @return bool
 	 */
 	public static function has_mysql_cli() {
-		return \TheExporter\Runtime::command_exists( 'mysql' );
+		if ( ! function_exists( 'exec' ) || ! function_exists( 'escapeshellarg' ) ) {
+			return false;
+		}
+		$out = array();
+		$code = 0;
+		@exec( 'mysql --version', $out, $code );
+		return 0 === $code;
 	}
 
 	/**
-	 * Check gunzip availability.
+	 * Import database from the specified path.
 	 *
+	 * @param string $file_path Source gz path.
 	 * @return bool
 	 */
-	public static function has_gunzip() {
-		return \TheExporter\Runtime::command_exists( 'gunzip' );
+	public static function import( $file_path ) {
+		if ( ! file_exists( $file_path ) ) {
+			return false;
+		}
+
+		if ( self::has_mysql_cli() ) {
+			$success = self::import_cli( $file_path );
+			if ( $success ) {
+				return true;
+			}
+		}
+
+		return self::import_php( $file_path );
+	}
+
+	/**
+	 * Import using mysql CLI.
+	 *
+	 * @param string $file_path
+	 * @return bool
+	 */
+	private static function import_cli( $file_path ) {
+		$host = DB_HOST;
+		$port = '';
+		if ( false !== strpos( $host, ':' ) ) {
+			list( $host, $port ) = explode( ':', $host, 2 );
+		}
+
+		// gunzip -c db.sql.gz | mysql ...
+		$cmd = sprintf(
+			'gunzip -c %s | mysql --host=%s %s --user=%s --password=%s %s',
+			escapeshellarg( $file_path ),
+			escapeshellarg( $host ),
+			$port ? '--port=' . escapeshellarg( $port ) : '',
+			escapeshellarg( DB_USER ),
+			escapeshellarg( DB_PASSWORD ),
+			escapeshellarg( DB_NAME )
+		);
+
+		$out = array();
+		$code = 0;
+		@exec( $cmd, $out, $code );
+		return 0 === $code;
+	}
+
+	/**
+	 * Fallback PHP database import.
+	 *
+	 * @param string $file_path
+	 * @return bool
+	 */
+	private static function import_php( $file_path ) {
+		global $wpdb;
+
+		$gz = @gzopen( $file_path, 'rb' );
+		if ( ! $gz ) {
+			return false;
+		}
+
+		@set_time_limit( 0 );
+
+		$wpdb->query( 'SET FOREIGN_KEY_CHECKS=0;' );
+		$wpdb->query( 'START TRANSACTION;' );
+
+		$query = '';
+		$query_count = 0;
+
+		while ( ! gzeof( $gz ) ) {
+			$line = gzgets( $gz, 40960 );
+			if ( false === $line ) {
+				break;
+			}
+
+			// Skip comments and empty lines
+			$trimmed = trim( $line );
+			if ( '' === $trimmed || 0 === strpos( $trimmed, '--' ) || 0 === strpos( $trimmed, '/*' ) ) {
+				continue;
+			}
+
+			$query .= $line;
+
+			// Check if we reached the end of the query statement
+			if ( ';' === substr( $trimmed, -1 ) ) {
+				$wpdb->query( $query );
+				$query = '';
+				$query_count++;
+
+				// Commit and restart transaction periodically to prevent PHP memory limits
+				if ( 0 === $query_count % 3000 ) {
+					$wpdb->query( 'COMMIT;' );
+					$wpdb->query( 'START TRANSACTION;' );
+				}
+			}
+		}
+
+		$wpdb->query( 'COMMIT;' );
+		$wpdb->query( 'SET FOREIGN_KEY_CHECKS=1;' );
+
+		gzclose( $gz );
+		return true;
+	}
+
+	/**
+	 * Run serialization-aware domain search and replace.
+	 *
+	 * @param string $search  Old domain URL.
+	 * @param string $replace New domain URL.
+	 * @return void
+	 */
+	public static function search_replace( $search, $replace ) {
+		global $wpdb;
+
+		if ( empty( $search ) || empty( $replace ) || $search === $replace ) {
+			return;
+		}
+
+		@set_time_limit( 0 );
+
+		// 1. Simple replacements on posts (content, excerpt, guid)
+		$wpdb->query( $wpdb->prepare(
+			"UPDATE {$wpdb->posts} SET 
+				post_content = REPLACE(post_content, %s, %s),
+				post_excerpt = REPLACE(post_excerpt, %s, %s),
+				guid = REPLACE(guid, %s, %s)",
+			$search, $replace, $search, $replace, $search, $replace
+		) );
+
+		// 2. Serialization-aware search and replace on options
+		$options = $wpdb->get_results( $wpdb->prepare(
+			"SELECT option_id, option_name, option_value FROM {$wpdb->options} WHERE option_value LIKE %s",
+			'%' . $wpdb->esc_like( $search ) . '%'
+		) );
+		foreach ( $options as $opt ) {
+			$new_val = self::search_replace_value( $opt->option_value, $search, $replace );
+			$wpdb->query( $wpdb->prepare(
+				"UPDATE {$wpdb->options} SET option_value = %s WHERE option_id = %d",
+				$new_val, (int) $opt->option_id
+			) );
+		}
+
+		// 3. Serialization-aware search and replace on postmeta
+		$postmeta = $wpdb->get_results( $wpdb->prepare(
+			"SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE meta_value LIKE %s",
+			'%' . $wpdb->esc_like( $search ) . '%'
+		) );
+		foreach ( $postmeta as $meta ) {
+			$new_val = self::search_replace_value( $meta->meta_value, $search, $replace );
+			$wpdb->query( $wpdb->prepare(
+				"UPDATE {$wpdb->postmeta} SET meta_value = %s WHERE meta_id = %d",
+				$new_val, (int) $meta->meta_id
+			) );
+		}
+
+		// 4. Serialization-aware search and replace on usermeta
+		$usermeta = $wpdb->get_results( $wpdb->prepare(
+			"SELECT umeta_id, meta_value FROM {$wpdb->usermeta} WHERE meta_value LIKE %s",
+			'%' . $wpdb->esc_like( $search ) . '%'
+		) );
+		foreach ( $usermeta as $meta ) {
+			$new_val = self::search_replace_value( $meta->meta_value, $search, $replace );
+			$wpdb->query( $wpdb->prepare(
+				"UPDATE {$wpdb->usermeta} SET meta_value = %s WHERE umeta_id = %d",
+				$new_val, (int) $meta->umeta_id
+			) );
+		}
+	}
+
+	/**
+	 * Recursive serialization-safe search and replace helper.
+	 *
+	 * @param mixed  $data
+	 * @param string $search
+	 * @param string $replace
+	 * @return mixed
+	 */
+	public static function search_replace_value( $data, $search, $replace ) {
+		if ( is_string( $data ) ) {
+			if ( self::is_serialized( $data ) ) {
+				$unserialized = @unserialize( $data );
+				if ( false !== $unserialized ) {
+					$replaced = self::search_replace_value( $unserialized, $search, $replace );
+					return serialize( $replaced );
+				}
+			}
+			return str_replace( $search, $replace, $data );
+		}
+		if ( is_array( $data ) ) {
+			foreach ( $data as $key => $val ) {
+				$data[ $key ] = self::search_replace_value( $val, $search, $replace );
+			}
+		}
+		if ( is_object( $data ) ) {
+			$props = get_object_vars( $data );
+			foreach ( $props as $key => $val ) {
+				$data->$key = self::search_replace_value( $val, $search, $replace );
+			}
+		}
+		return $data;
+	}
+
+	/**
+	 * Helper to check if string is serialized.
+	 *
+	 * @param string $data
+	 * @return bool
+	 */
+	private static function is_serialized( $data ) {
+		$data = trim( $data );
+		if ( 'N;' === $data ) {
+			return true;
+		}
+		if ( strlen( $data ) < 4 ) {
+			return false;
+		}
+		if ( ':' !== $data[1] ) {
+			return false;
+		}
+		$lastc = substr( $data, -1 );
+		if ( ';' !== $lastc && '}' !== $lastc ) {
+			return false;
+		}
+		$token = $data[0];
+		switch ( $token ) {
+			case 's':
+				if ( '"' !== substr( $data, -2, 1 ) ) {
+					return false;
+				}
+			case 'a':
+			case 'O':
+				return (bool) preg_match( "/^{$token}:[0-9]+:/s", $data );
+			case 'b':
+			case 'i':
+			case 'd':
+				$end = ';' === $lastc ? '' : ';';
+				return (bool) preg_match( "/^{$token}:[0-9.E-]+$end/s", $data );
+		}
+		return false;
 	}
 }
